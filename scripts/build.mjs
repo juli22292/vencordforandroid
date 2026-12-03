@@ -101,7 +101,7 @@ const manifest = {
     sha256,
     pluginCount,
     builtAt,
-    changelog: `v${version}: Aktualisierte Discord-Einstellungen, robustere Core-Initialisierung und gezielte Android-Plugin-Hooks.`
+    changelog: `v${version}: Korrigierter Start der nativen Einstellungen und Plugins bei unterschiedlichen Metro-Ladeabläufen.`
 };
 
 fs.writeFileSync(path.join(distDir, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");

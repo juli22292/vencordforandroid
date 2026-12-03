@@ -1,6 +1,6 @@
 {
   "name": "VencordForAndroid",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "minRequiredVersion": "0.0.2",
   "minInstallerVersion": "0.0.2",
   "corruptedVersions": [
@@ -10,10 +10,10 @@
   "repository": "juli22292/vencordforandroid",
   "installerRepository": "juli22292/vencordandroidapp",
   "bundleFile": "vencordforandroid.js",
-  "bundleUrl": "https://github.com/juli22292/vencordforandroid/releases/download/0.1.4/vencordforandroid.js",
+  "bundleUrl": "https://github.com/juli22292/vencordforandroid/releases/download/0.1.5/vencordforandroid.js",
   "rawBundleUrl": "https://raw.githubusercontent.com/juli22292/vencordforandroid/main/dist/vencordforandroid.js",
-  "sha256": "ed2418a7d9c4f5ff8cfbf0c2e8e7a5207ef70bb10d8970c2fa9aa4275c5171ca",
+  "sha256": "9d5ca6fdefa64d50b86948bb55d441e183a5a10e06046a69a0504c3262e9723b",
   "pluginCount": 5,
-  "builtAt": "2026-12-03T16:11:25.879Z",
-  "changelog": "v0.1.4: Aktualisierte Discord-Einstellungen, robustere Core-Initialisierung und gezielte Android-Plugin-Hooks."
+  "builtAt": "2026-12-03T16:41:11.475Z",
+  "changelog": "v0.1.5: Korrigierter Start der nativen Einstellungen und Plugins bei unterschiedlichen Metro-Ladeabläufen."
 }

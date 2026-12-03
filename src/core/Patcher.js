@@ -141,39 +141,47 @@ class PatcherAndModuleEngine {
     }
 
     // --- 3. Discord Metro (React Native Android) & Webpack Module Discovery ---
-    observeMetroDefinitions(onEntryLoaded) {
+    observeMetroDefinitions(onFirstFactoryLoaded) {
         const engine = this;
         const original = Object.getOwnPropertyDescriptor(globalThis, "__d");
-        let wrapped;
-        const assign = (next) => {
-            wrapped = typeof next !== "function" ? next : function (factory, id, ...args) {
-                if (typeof factory !== "function") return next.call(this, factory, id, ...args);
-                const observeFactory = function (...factoryArgs) {
-                    const result = factory.apply(this, factoryArgs);
-                    try {
-                        const record = factoryArgs[4];
-                        const exports = record?.exports;
-                        if (exports && (typeof exports === "object" || typeof exports === "function")) {
-                            engine.metroModules.set(id, record);
-                            engine.metroExportOwners.set(exports, record);
-                            engine._notifyWaiters(record);
-                        }
-                        if (id === 0) onEntryLoaded();
-                    } catch (error) {
-                        globalThis.console?.error?.("[VencordForAndroid] Metro observer:", error);
+        let reportedFactory = false;
+        const wrap = (next) => typeof next !== "function" ? next : function (factory, id, ...args) {
+            if (typeof factory !== "function") return next.call(this, factory, id, ...args);
+            const observeFactory = function (...factoryArgs) {
+                const result = factory.apply(this, factoryArgs);
+                try {
+                    if (!reportedFactory) {
+                        reportedFactory = true;
+                        onFirstFactoryLoaded();
                     }
-                    return result;
-                };
-                return next.call(this, observeFactory, id, ...args);
+                    const record = factoryArgs[4];
+                    const exports = record?.exports;
+                    if (exports && (typeof exports === "object" || typeof exports === "function")) {
+                        engine.metroModules.set(id, record);
+                        engine.metroExportOwners.set(exports, record);
+                        engine._notifyWaiters(record);
+                    }
+                } catch (error) {
+                    globalThis.console?.error?.("[VencordForAndroid] Metro observer:", error);
+                }
+                return result;
             };
+            return next.call(this, observeFactory, id, ...args);
         };
-        assign(globalThis.__d);
+        if (original && !original.configurable) {
+            if (!original.writable || typeof original.value !== "function") return false;
+            globalThis.__d = wrap(original.value);
+            return true;
+        }
+
+        let wrapped = wrap(globalThis.__d);
         Object.defineProperty(globalThis, "__d", {
             configurable: true,
             enumerable: original?.enumerable ?? true,
             get: () => wrapped,
-            set: assign
+            set: (define) => { wrapped = wrap(define); }
         });
+        return true;
     }
 
     patchableMetroExport(exports, key) {
@@ -193,16 +201,25 @@ class PatcherAndModuleEngine {
     _notifyWaiters(record) {
         if (this.waitSubscriptions.size === 0) return;
         for (const sub of Array.from(this.waitSubscriptions)) {
-            if (sub.matching || !this.waitSubscriptions.has(sub)) continue;
+            if (!this.waitSubscriptions.has(sub)) continue;
+            sub.pending.add(record);
+            if (sub.matching) continue;
             sub.matching = true;
             try {
-                const exports = record.exports;
-                if (sub.tryMatch(exports) || sub.tryMatch(exports?.default)) {
-                    this.waitSubscriptions.delete(sub);
+                for (const candidate of sub.pending) {
+                    if (!this.waitSubscriptions.has(sub)) break;
+                    const exports = candidate.exports;
+                    try {
+                        if (sub.tryMatch(exports) || sub.tryMatch(exports?.default)) {
+                            this.waitSubscriptions.delete(sub);
+                            break;
+                        }
+                    } catch (error) {
+                        globalThis.console?.error?.("[VencordForAndroid] Module exports:", error);
+                    }
                 }
-            } catch (error) {
-                globalThis.console?.error?.("[VencordForAndroid] Module exports:", error);
             } finally {
+                sub.pending.clear();
                 sub.matching = false;
             }
         }
@@ -365,7 +382,7 @@ class PatcherAndModuleEngine {
         };
         if (this.find(tryMatch)) return () => {};
 
-        const sub = { tryMatch, matching: false };
+        const sub = { tryMatch, matching: false, pending: new Set() };
         this.waitSubscriptions.add(sub);
 
         return () => this.waitSubscriptions.delete(sub);

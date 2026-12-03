@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { Settings, SettingsStoreService } from "../src/core/Settings.js";
 
@@ -68,4 +70,72 @@ test("startup logs real evaluation and starts when Discord's native cache lookup
         globalThis.Vencord = prior.vencord;
         globalThis.VencordForAndroid = prior.runtime;
     }
+});
+
+test("early bootstrap starts when Metro's first factory has a nonzero ID", async () => {
+    const prior = {
+        define: Object.getOwnPropertyDescriptor(globalThis, "__d"),
+        require: Object.getOwnPropertyDescriptor(globalThis, "__r"),
+        vencord: globalThis.Vencord,
+        runtime: globalThis.VencordForAndroid
+    };
+    try {
+        delete globalThis.__d;
+        delete globalThis.__r;
+        Settings.set("autoUpdate", false);
+        const { VencordForAndroid: runtime } = await import("../src/index.js?early-entry");
+        assert.equal(runtime.getRuntimeStatus().phase, "waiting");
+
+        const factories = new Map();
+        globalThis.__d = (factory, id) => factories.set(id, factory);
+        globalThis.__r = (id) => {
+            const record = { exports: {} };
+            factories.get(id)(globalThis, globalThis.__r, null, null, record, record.exports, []);
+            return record.exports;
+        };
+        globalThis.__d((_global, _require, _importDefault, _importAll, _record, exports) => {
+            exports.hostValue = "native";
+        }, 42);
+        assert.equal(globalThis.__r(42).hostValue, "native");
+        await new Promise(setImmediate);
+        assert.equal(runtime.getRuntimeStatus().phase, "ready");
+        runtime.uninstall();
+    } finally {
+        if (prior.define) Object.defineProperty(globalThis, "__d", prior.define);
+        else delete globalThis.__d;
+        if (prior.require) Object.defineProperty(globalThis, "__r", prior.require);
+        else delete globalThis.__r;
+        globalThis.Vencord = prior.vencord;
+        globalThis.VencordForAndroid = prior.runtime;
+    }
+});
+
+test("locked writable Metro definitions still observe a matching factory loaded by another module", async () => {
+    const patcherSource = await readFile(new URL("../src/core/Patcher.js", import.meta.url), "utf8");
+    const patcherScript = patcherSource.replace(/^export default Patcher;\s*$/m, "").replace(/^export const /gm, "const ");
+    const result = runInNewContext(`${patcherScript}
+        const factories = new Map();
+        const define = (factory, id) => factories.set(id, factory);
+        Object.defineProperty(globalThis, "__d", { value: define, writable: true });
+        function load(id) {
+            const record = { exports: {} };
+            factories.get(id)(globalThis, load, null, null, record, record.exports, []);
+            return record.exports;
+        }
+        let started = 0;
+        let match = null;
+        const hooked = Patcher.observeMetroDefinitions(() => started++);
+        Patcher.waitFor(["hostMarker"], (module) => {
+            if (module.hostMarker === "decoy") {
+                load(4);
+                return false;
+            }
+            match = module.hostMarker;
+        });
+        __d((_global, _require, _importDefault, _importAll, _record, exports) => { exports.hostMarker = "decoy"; }, 3);
+        __d((_global, _require, _importDefault, _importAll, _record, exports) => { exports.hostMarker = "target"; }, 4);
+        load(3);
+        JSON.stringify({ hooked, started, match });
+    `);
+    assert.deepEqual(JSON.parse(result), { hooked: true, started: 1, match: "target" });
 });

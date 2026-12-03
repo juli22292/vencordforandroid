@@ -97,6 +97,7 @@ class VencordForAndroidRuntime {
 export const VencordForAndroid = new VencordForAndroidRuntime();
 
 const startVencordPlugins = () => {
+    // Let synchronous Metro startup finish before looking up native modules.
     Promise.resolve().then(() => VencordForAndroid.startPlugins()).catch((err) => {
         globalThis.console?.error?.("[VencordForAndroid] Startup failed:", err);
     });
@@ -108,10 +109,16 @@ if (!globalThis.VencordForAndroid?.initialized) {
     if (!globalThis.Vencord || globalThis.Vencord === previous) globalThis.Vencord = VencordForAndroid;
     logRuntime(`bootstrap evaluated v${CORE_VERSION}`);
     try {
-        VencordForAndroid.init();
-        Patcher.observeMetroDefinitions(startVencordPlugins);
+        if (!Patcher.observeMetroDefinitions(startVencordPlugins)) {
+            logRuntime("Metro definition hook is unavailable", 3);
+        }
     } catch (error) {
         logRuntime(`Metro setup failed: ${error}`, 3);
+    }
+    try {
+        VencordForAndroid.init();
+    } catch (error) {
+        logRuntime(`runtime initialization failed: ${error}`, 3);
     }
     if (typeof globalThis.__r === "function") startVencordPlugins();
 }
