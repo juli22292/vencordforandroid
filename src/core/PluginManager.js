@@ -55,6 +55,8 @@ class PluginManagerService {
             plugin.settings.pluginName = plugin.name;
         }
 
+        if (!this._isAvailable(plugin)) return;
+
         const defaultOptions = {};
         if (plugin.options) {
             for (const [key, opt] of Object.entries(plugin.options)) {
@@ -79,14 +81,14 @@ class PluginManagerService {
 
     getAllPlugins() {
         return Array.from(this.registry.values()).map((plugin) => {
-            const cfg = Settings.getPluginConfig(plugin.name, { enabledByDefault: plugin.enabledByDefault });
             const available = this._isAvailable(plugin);
+            const cfg = available ? Settings.getPluginConfig(plugin.name, { enabledByDefault: plugin.enabledByDefault }) : null;
             return {
                 ...plugin,
                 available,
-                enabled: available && Boolean(plugin.required || cfg.enabled),
+                enabled: available && Boolean(plugin.required || cfg?.enabled),
                 running: this.running.has(plugin.name),
-                optionValues: { ...(cfg.options || {}) }
+                optionValues: { ...cfg?.options }
             };
         });
     }
@@ -113,22 +115,34 @@ class PluginManagerService {
     _ensureMessageEventHooked(method, marker, listeners, messageIndex) {
         if (this.messageEventWaiters.has(method)) return;
         const id = `VencordMessageEventsAPI.${method}`;
-        const cancelWait = Patcher.waitFor([method, marker], (actions) => {
+        const cancelWait = Patcher.waitForPatchable(method, [marker], (actions) => {
             Patcher.before(id, actions, method, (args) => {
-                if (!listeners.size || typeof args[messageIndex]?.content !== "string") return;
-                const message = { ...args[messageIndex] };
+                const original = args[messageIndex];
+                const originalContent = original?.content;
+                if (!listeners.size || typeof originalContent !== "string") return;
+                const message = { ...original, content: originalContent };
                 const context = args.slice(0, messageIndex);
                 for (const listener of listeners.values()) {
+                    const previousContent = message.content;
                     try {
                         listener(...context, message);
                     } catch (error) {
+                        message.content = previousContent;
                         console.error(`[VencordForAndroid:MessageEventsAPI] ${method} listener:`, error);
                     }
                 }
-                if (message.content !== args[messageIndex].content) {
-                    args[messageIndex] = message;
-                    return args;
-                }
+                if (typeof message.content !== "string" || message.content === originalContent) return;
+                if (!message.content.trim() && originalContent.trim()) return;
+
+                const descriptors = Object.getOwnPropertyDescriptors(original);
+                descriptors.content = {
+                    value: message.content,
+                    configurable: descriptors.content?.configurable ?? true,
+                    enumerable: descriptors.content?.enumerable ?? true,
+                    writable: descriptors.content?.writable ?? true
+                };
+                args[messageIndex] = Object.create(Object.getPrototypeOf(original), descriptors);
+                return args;
             });
         });
         this.messageEventWaiters.set(method, () => {

@@ -1,6 +1,6 @@
 {
   "name": "VencordForAndroid",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "minRequiredVersion": "0.0.2",
   "minInstallerVersion": "0.0.2",
   "corruptedVersions": [
@@ -10,10 +10,10 @@
   "repository": "juli22292/vencordforandroid",
   "installerRepository": "juli22292/vencordandroidapp",
   "bundleFile": "vencordforandroid.js",
-  "bundleUrl": "https://github.com/juli22292/vencordforandroid/releases/download/0.1.3/vencordforandroid.js",
+  "bundleUrl": "https://github.com/juli22292/vencordforandroid/releases/download/0.1.4/vencordforandroid.js",
   "rawBundleUrl": "https://raw.githubusercontent.com/juli22292/vencordforandroid/main/dist/vencordforandroid.js",
-  "sha256": "0a96b72643e19fd7d2d93dc6f14f9a7451068364acb3613bae7511795736d483",
-  "pluginCount": 170,
-  "builtAt": "2026-11-27T15:57:07.893Z",
-  "changelog": "v0.1.3: Native Symbole, fünf offizielle Plugin-Portierungen und Wiederherstellung aus der Zwischenablage."
+  "sha256": "ed2418a7d9c4f5ff8cfbf0c2e8e7a5207ef70bb10d8970c2fa9aa4275c5171ca",
+  "pluginCount": 5,
+  "builtAt": "2026-12-03T16:11:25.879Z",
+  "changelog": "v0.1.4: Aktualisierte Discord-Einstellungen, robustere Core-Initialisierung und gezielte Android-Plugin-Hooks."
 }

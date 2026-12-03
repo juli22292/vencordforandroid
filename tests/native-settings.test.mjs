@@ -7,7 +7,7 @@ import { PluginManager } from "../src/core/PluginManager.js";
 import { Settings } from "../src/core/Settings.js";
 import { TextReplace } from "../src/plugins/officialChatPlugins.js";
 
-test("inserts Vencord into the memoized Discord 355.10 settings overview", () => {
+test("inserts Vencord into the native memoized settings overview and route registry", () => {
     const injector = new DiscordSettingsInjector();
     const factories = new Map();
     const modules = new Map();
@@ -56,11 +56,24 @@ test("inserts Vencord into the memoized Discord 355.10 settings overview", () =>
             "Accounteinstellungen", "Vencord", "Rechnungseinstellungen"
         ]);
         assert.ok(sections[1].settings.includes("VENCORD_ANDROID_PLUGINS"));
-        assert.equal(settings.VENCORD_ANDROID_PLUGINS.screen.route, "VENCORD_ANDROID_PLUGINS");
+        const byRoute = new Map(Object.entries(settings)
+            .filter(([, item]) => item.type === "route" && item.screen)
+            .map(([setting, item]) => [item.screen.route, [setting, item.screen.getComponent]]));
+        for (const id of sections[1].settings) {
+            const [registeredId, component] = byRoute.get(id);
+            assert.equal(registeredId, id);
+            assert.equal(typeof component(), "function");
+        }
         assert.deepEqual(node.sections, [account, billing]);
         assert.equal(renderer.type({ node: { ...node, sections } }), sections);
-        assert.equal(renderer.type({ node: { sections: [billing] } }).length, 1);
+        assert.deepEqual(renderer.type({ node: { sections: [billing] } }).map((section) => section.label),
+            ["Vencord", "Rechnungseinstellungen"]);
         assert.equal(load(355102).SettingsList, list);
+
+        injector.unpatchAll();
+        assert.equal(renderer.type, renderSearchableList);
+        assert.deepEqual(renderer.type({ node }), [account, billing]);
+        assert.deepEqual(Object.keys(settings), ["ACCOUNT", "SHOP"]);
     } finally {
         injector.unpatchAll();
         if (originalDefine) Object.defineProperty(globalThis, "__d", originalDefine);
@@ -75,13 +88,13 @@ test("native settings rows use Discord icons and open a working TextReplace edit
     const native = { View: "View", ScrollView: "ScrollView", Text: "Text", TouchableOpacity: "TouchableOpacity" };
     const createElement = (type, props, ...children) => ({ type, props, children });
     const react = { createElement, useReducer: () => [0, () => {}], useEffect() {} };
-    const design = { TableRowIcon: "TableRowIcon", TableRowGroup: "TableRowGroup", TextInput: "TextInput", Button: "Button" };
+    const design = { TableRow: { Icon: "TableRowIcon" }, TableRowGroup: "TableRowGroup", TextInput: "TextInput", Button: "Button" };
     const assets = ["SettingsIcon", "PuzzlePieceIcon", "DownloadIcon", "RefreshIcon"];
 
     try {
         Patcher._commonCache = { React: react, ReactNative: native };
         Patcher.findByProps = (name) => {
-            if (name === "TableRowIcon") return design;
+            if (name === "TableRow") return design;
             if (name === "SettingsList") return { SettingsList: "SettingsList" };
             return null;
         };
@@ -98,8 +111,18 @@ test("native settings rows use Discord icons and open a working TextReplace edit
         assert.equal(items.VENCORD_ANDROID_BACKUP.useTitle(), "Backup & Restore");
         assert.equal(items.VENCORD_ANDROID_RESTORE_SETTINGS.type, "pressable");
 
+        const pluginPage = items.VENCORD_ANDROID_PLUGINS.screen.getComponent()();
+        assert.deepEqual(pluginPage.children[0].props.node.sections[0].settings,
+            ["VENCORD_ANDROID_PLUGIN_TextReplace", "VENCORD_ANDROID_PLUGIN_TextReplace_OPTIONS"]);
+        const pluginToggle = items.VENCORD_ANDROID_PLUGIN_TextReplace;
+        assert.equal(pluginToggle.useValue(), false);
+        pluginToggle.onValueChange(true);
+        assert.equal(pluginToggle.useValue(), true);
+        pluginToggle.onValueChange(false);
+        assert.equal(pluginToggle.useValue(), false);
+
         const page = items.VENCORD_ANDROID_PLUGIN_TextReplace_OPTIONS.screen.getComponent()();
-        const fields = page.children[1];
+        const fields = page.children[0];
         const read = () => fields.type(fields.props);
         read().children[0].children[0].props.onPress();
         let rule = read().children[0].children[0];

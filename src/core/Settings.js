@@ -56,7 +56,7 @@ export function definePluginSettings(def) {
     return defined;
 }
 
-class SettingsStoreService {
+export class SettingsStoreService {
     constructor() {
         this.plain = this._load();
         this.globalListeners = new Set();
@@ -132,7 +132,8 @@ class SettingsStoreService {
         Object.defineProperties(this.plain, Object.getOwnPropertyDescriptors(next));
     }
 
-    save(changedPath = "") {
+    save(changedPath = "", replay = null) {
+        this.nativeConnectionEdits?.push(replay);
         try {
             const storage = this.nativeCache ?? this._getNativeStorage();
             const write = storage.setItem(STORAGE_KEY, JSON.stringify(this.plain));
@@ -143,17 +144,39 @@ class SettingsStoreService {
         this._notify(changedPath);
     }
 
-    async connectNativeCache(cache) {
-        if (typeof cache?.getItem !== "function" || typeof cache.setItem !== "function") return;
+    async connectNativeCache(cache, timeoutMs = 1500) {
+        if (typeof cache?.getItem !== "function" || typeof cache.setItem !== "function") return false;
+        const edits = [];
+        this.nativeConnectionEdits = edits;
+        let timer;
         try {
-            const saved = await cache.getItem(STORAGE_KEY);
+            const read = Promise.resolve(cache.getItem(STORAGE_KEY));
+            const saved = typeof setTimeout === "function" ? await Promise.race([
+                read,
+                new Promise((_resolve, reject) => {
+                    timer = setTimeout(() => reject(new Error("Native settings read timed out")), timeoutMs);
+                })
+            ]) : await read;
             this.nativeCache = cache;
-            if (saved) {
-                this._replaceSettings(this._normalize(JSON.parse(saved)));
-                this._notify("*");
+            if (saved && !edits.includes(null)) {
+                try {
+                    const restored = this._normalize(JSON.parse(saved));
+                    for (const apply of edits) apply(restored);
+                    this._replaceSettings(restored);
+                } catch (error) {
+                    console.error("[VencordForAndroid:SettingsStore] Invalid saved settings:", error);
+                }
             }
+            this.nativeConnectionEdits = null;
+            if (edits.length) this.save("*");
+            else this._notify("*");
+            return true;
         } catch (err) {
             console.error("[VencordForAndroid:SettingsStore] Read failed:", err);
+            return false;
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+            this.nativeConnectionEdits = null;
         }
     }
 
@@ -163,7 +186,7 @@ class SettingsStoreService {
 
     set(key, value) {
         this.plain[key] = value;
-        this.save(key);
+        this.save(key, (settings) => { settings[key] = value; });
     }
 
     getPluginConfig(pluginName, defaults = {}) {
@@ -211,20 +234,26 @@ class SettingsStoreService {
 
     setPluginEnabled(pluginName, enabled) {
         const cfg = this.getPluginConfig(pluginName);
-        cfg.enabled = Boolean(enabled);
-        this.save(`plugins.${pluginName}.enabled`);
+        const nextEnabled = Boolean(enabled);
+        if (cfg.enabled === nextEnabled && !this.nativeConnectionEdits) return;
+        cfg.enabled = nextEnabled;
+        this.save(`plugins.${pluginName}.enabled`, (settings) => {
+            const plugin = settings.plugins[pluginName] ??= { enabled: false, options: {} };
+            plugin.enabled = nextEnabled;
+        });
     }
 
     setPluginOption(pluginName, optionKey, value) {
         const cfg = this.getPluginConfig(pluginName);
-        if (!cfg.options) cfg.options = {};
-        Object.defineProperty(cfg.options, optionKey, {
-            value,
-            enumerable: true,
-            configurable: true,
-            writable: true
+        const setOption = (options) => Object.defineProperty(options, optionKey, {
+            value, enumerable: true, configurable: true, writable: true
         });
-        this.save(`plugins.${pluginName}.${String(optionKey)}`);
+        setOption(cfg.options);
+        const enabled = cfg.enabled;
+        this.save(`plugins.${pluginName}.${String(optionKey)}`, (settings) => {
+            const plugin = settings.plugins[pluginName] ??= { enabled, options: {} };
+            setOption(plugin.options);
+        });
     }
 
     addGlobalChangeListener(cb) {

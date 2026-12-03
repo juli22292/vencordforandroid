@@ -5,12 +5,39 @@ import { Updater, CORE_VERSION, CORE_REPO, CORRUPTED_VERSIONS } from "./core/Upd
 import { BUILTIN_PLUGINS } from "./plugins/builtinPlugins.js";
 import { SettingsInjector } from "./ui/DiscordSettingsInjector.js";
 
+function logRuntime(message, level = 1) {
+    const text = `[VencordForAndroid] ${message}`;
+    try {
+        if (typeof globalThis.nativeLoggingHook === "function") globalThis.nativeLoggingHook(text, level);
+        else globalThis.console?.[level >= 3 ? "error" : "log"]?.(text);
+    } catch {}
+}
+
+function findNativeSettingsCache() {
+    const lookups = [
+        () => globalThis.__turboModuleProxy?.("NativeCacheModule"),
+        () => globalThis.nativeModuleProxy?.NativeCacheModule,
+        () => Patcher.Common.ReactNative?.TurboModuleRegistry?.get?.("NativeCacheModule"),
+        () => Patcher.Common.ReactNative?.NativeModules?.NativeCacheModule,
+        () => Patcher.Common.ReactNative?.NativeModules?.MMKVManager
+    ];
+    for (const lookup of lookups) {
+        try {
+            const candidate = lookup();
+            if (typeof candidate?.getItem === "function" && typeof candidate.setItem === "function") return candidate;
+        } catch {}
+    }
+    return null;
+}
+
 class VencordForAndroidRuntime {
     constructor() {
         this.version = CORE_VERSION;
         this.corruptedVersions = CORRUPTED_VERSIONS;
         this.repository = CORE_REPO;
         this.initialized = false;
+        this.phase = "waiting";
+        this.storage = "pending";
         this.Settings = Settings;
         this.SettingsStore = SettingsStore;
         this.PlainSettings = PlainSettings;
@@ -28,32 +55,42 @@ class VencordForAndroidRuntime {
     init() {
         if (this.initialized) return;
         PluginManager.registerAll(BUILTIN_PLUGINS);
-        SettingsInjector.init();
         this.initialized = true;
+        try {
+            SettingsInjector.init();
+        } catch (error) {
+            logRuntime(`settings setup failed: ${error}`, 3);
+        }
     }
 
     async startPlugins() {
-        if (!this.initialized || this.started) return;
-        this.started = true;
-        const native = Patcher.Common.ReactNative;
-        const nativeModules = native?.NativeModules;
-        const cache = nativeModules?.NativeCacheModule ?? nativeModules?.MMKVManager
-            ?? native?.TurboModuleRegistry?.get?.("NativeCacheModule")
-            ?? native?.TurboModuleRegistry?.get?.("MMKVManager");
-        await Settings.connectNativeCache(cache);
-        if (!this.initialized) return;
-        PluginManager.startAllEnabled();
-        globalThis.console?.log?.(`[VencordForAndroid] v${this.version} started ${PluginManager.running.size} plugins.`);
-        if (Settings.get("autoUpdate") && typeof fetch === "function") {
-            await Updater.checkForUpdates();
+        if (!this.initialized || this.phase !== "waiting") return;
+        this.phase = "starting";
+        try {
+            const hasNativeCache = await Settings.connectNativeCache(findNativeSettingsCache());
+            if (!this.initialized) return;
+            this.storage = hasNativeCache ? "native" : "fallback";
+            PluginManager.startAllEnabled();
+            this.phase = "ready";
+            logRuntime(`runtime ready v${this.version} (storage: ${this.storage}; plugins: ${PluginManager.running.size})`);
+            if (Settings.get("autoUpdate") && typeof fetch === "function") {
+                void Updater.checkForUpdates();
+            }
+        } catch (error) {
+            this.phase = "failed";
+            logRuntime(`runtime startup failed: ${error}`, 3);
         }
+    }
+
+    getRuntimeStatus() {
+        return { phase: this.phase, storage: this.storage, startedPlugins: PluginManager.running.size };
     }
 
     uninstall() {
         SettingsInjector.unpatchAll();
         PluginManager.uninstallAll();
         this.initialized = false;
-        this.started = false;
+        this.phase = "stopped";
     }
 }
 
@@ -65,15 +102,18 @@ const startVencordPlugins = () => {
     });
 };
 
-globalThis.VencordForAndroid = VencordForAndroid;
-globalThis.Vencord = VencordForAndroid;
-try {
-    VencordForAndroid.init();
-    const metroStarted = typeof globalThis.__r === "function";
-    Patcher.observeMetroDefinitions(startVencordPlugins);
-    if (metroStarted) startVencordPlugins();
-} catch (err) {
-    globalThis.console?.error?.("[VencordForAndroid] Setup failed:", err);
+if (!globalThis.VencordForAndroid?.initialized) {
+    const previous = globalThis.VencordForAndroid;
+    globalThis.VencordForAndroid = VencordForAndroid;
+    if (!globalThis.Vencord || globalThis.Vencord === previous) globalThis.Vencord = VencordForAndroid;
+    logRuntime(`bootstrap evaluated v${CORE_VERSION}`);
+    try {
+        VencordForAndroid.init();
+        Patcher.observeMetroDefinitions(startVencordPlugins);
+    } catch (error) {
+        logRuntime(`Metro setup failed: ${error}`, 3);
+    }
+    if (typeof globalThis.__r === "function") startVencordPlugins();
 }
 
 export default VencordForAndroid;

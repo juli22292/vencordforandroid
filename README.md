@@ -5,9 +5,9 @@
 ## Features in Discord
 Der Abschnitt **Vencord** verwendet in Discord für Android den vorhandenen Einstellungsrenderer, einschließlich Navigation, Zeilen und Schaltern.
 
-Öffne in Discord dein Profil, tippe auf das Zahnrad und suche **Vencord** zwischen **Accounteinstellungen** und **Rechnungseinstellungen**. Core `0.1.3` verwendet native Discord-Symbole für die vier Einstellungszeilen. [Installer herunterladen](https://github.com/juli22292/vencordandroidapp/releases/tag/0.1.2)
+Öffne in Discord dein Profil, tippe auf das Zahnrad und suche **Vencord**. Core `0.1.4` verwendet die nativen Einstellungen, Symbole und Navigation aus Discord Android. Die verwendeten Einstellungs- und Chat-Schnittstellen wurden am Stable-Bundle `356.11` geprüft. [Installer herunterladen](https://github.com/juli22292/vencordandroidapp/releases/tag/0.1.3)
 
-- **Vencord:** Version, automatische Update-Prüfung und abgesicherter Modus
+- **Vencord:** Version, Laufzeitstatus, automatische Update-Prüfung und abgesicherter Modus
 - **Plugins:** Android-Portierungen in Discord aktivieren, deaktivieren und konfigurieren
 - **Updater:** Versionsprüfung und Release-Links. Bei einem privaten Repository ist für den Download eine GitHub-Anmeldung im Browser nötig. Die Installer-App liefert das Core-Bundle mit.
 - **Backup & Restore:** Einstellungen über die Zwischenablage sichern und wiederherstellen. Ein Zurücksetzen bleibt ebenfalls möglich.

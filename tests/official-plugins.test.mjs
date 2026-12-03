@@ -4,6 +4,7 @@ import test from "node:test";
 import { Patcher } from "../src/core/Patcher.js";
 import { PluginManager } from "../src/core/PluginManager.js";
 import { Settings } from "../src/core/Settings.js";
+import { AlwaysAnimate, AlwaysTrust, FakeNitro, MessageLogger } from "../src/plugins/builtinPlugins.js";
 import {
     ClearURLs, NoReplyMention, SilentTyping, TextReplace, Unindent,
     cleanTrackedUrls, unindentCodeBlocks, applyTextReplaceRules
@@ -39,6 +40,7 @@ test("TextReplace applies conditional literal rules, regex groups and newline es
 test("plugins bind to late Android Metro actions and can be toggled without restarting", async () => {
     const factories = new Map();
     const originalDefine = Object.getOwnPropertyDescriptor(globalThis, "__d");
+    const originalModules = Object.getOwnPropertyDescriptor(globalThis, "modules");
     const originalFetch = globalThis.fetch;
 
     const report = [];
@@ -60,6 +62,9 @@ test("plugins bind to late Android Metro actions and can be toggled without rest
         });
         globalThis.__d = (factory, id) => factories.set(id, factory);
         Patcher.observeMetroDefinitions(() => {});
+        const decoySend = () => "decoy";
+        const readOnlyActions = Object.freeze({ sendMessage: decoySend, getSendMessageOptionsForReply() {} });
+        globalThis.modules = { decoy: { exports: readOnlyActions } };
 
         PluginManager.registerAll([ClearURLs, NoReplyMention, SilentTyping, TextReplace, Unindent]);
         PluginManager.startAllEnabled();
@@ -70,9 +75,12 @@ test("plugins bind to late Android Metro actions and can be toggled without rest
 
         const send = (_channel, payload) => { report.push(payload.content); return Promise.resolve(payload); };
         const edit = (_channel, _message, payload) => payload.content;
+        const wrongShape = load(62012, { sendMessage: decoySend, getSendMessageOptionsForReply: false });
         const messages = load(62013, {
             sendMessage: send, editMessage: edit, getSendMessageOptionsForReply() {}, deleteMessage() {}
         });
+        assert.equal(readOnlyActions.sendMessage, decoySend);
+        assert.equal(wrongShape.sendMessage, decoySend);
         const typing = load(62014, {
             get startTyping() { return (channel) => report.push(channel); },
             stopTyping: () => "stopped"
@@ -85,12 +93,19 @@ test("plugins bind to late Android Metro actions and can be toggled without rest
         load(62016, store);
         await new Promise(setImmediate);
 
-        const message = Object.freeze({ content: "hi https://example.org/path?analytics_id=1&x=2\n```\n  a\n    b\n```" });
+        const messagePrototype = { primaryAttachment: () => "attached" };
+        const message = Object.freeze(Object.create(messagePrototype, {
+            content: { value: "hi https://example.org/path?analytics_id=1&x=2\n```\n  a\n    b\n```", enumerable: true },
+            nonce: { value: "discord-message-nonce", enumerable: false }
+        }));
         const sent = await messages.sendMessage("123", message, undefined, {});
         assert.equal(sent.content, "hallo https://example.org/path?x=2\n```\na\n  b\n```");
         assert.equal(messages.editMessage("123", "456", message),
             "hi https://example.org/path?x=2\n```\na\n  b\n```");
         assert.equal((await messages.sendMessage("123", {})).content, undefined);
+        assert.equal(Object.getPrototypeOf(sent), messagePrototype);
+        assert.equal(sent.primaryAttachment(), "attached");
+        assert.deepEqual(Object.getOwnPropertyDescriptor(sent, "nonce"), Object.getOwnPropertyDescriptor(message, "nonce"));
         assert.ok(message.content.includes("analytics_id"));
 
         typing.startTyping("123");
@@ -127,5 +142,37 @@ test("plugins bind to late Android Metro actions and can be toggled without rest
         globalThis.fetch = originalFetch;
         if (originalDefine) Object.defineProperty(globalThis, "__d", originalDefine);
         else delete globalThis.__d;
+        if (originalModules) Object.defineProperty(globalThis, "modules", originalModules);
+        else delete globalThis.modules;
+    }
+});
+
+test("previously enabled legacy hooks leave Discord event and permission handlers untouched", () => {
+    const plugins = [AlwaysAnimate, AlwaysTrust, FakeNitro, MessageLogger];
+    const settings = { plugins: Object.fromEntries(plugins.map(({ name }) => [name, { enabled: true }])) };
+    try {
+        Settings.importJSON(JSON.stringify(settings));
+        PluginManager.registerAll(plugins);
+        PluginManager.startAllEnabled();
+        assert.equal(PluginManager.running.size, 0);
+        for (const { available, enabled } of PluginManager.getAllPlugins()) {
+            assert.equal(available, false);
+            assert.equal(enabled, false);
+        }
+    } finally {
+        PluginManager.uninstallAll();
+    }
+});
+
+test("an instead hook forwards a native failure without retrying the original", () => {
+    let invocations = 0;
+    const nativeError = new Error("Discord cannot send");
+    const actions = { send() { invocations++; throw nativeError; } };
+    const unpatch = Patcher.instead("TestInstead", actions, "send", (args, send) => send(...args));
+    try {
+        assert.throws(() => actions.send(), (error) => error === nativeError);
+        assert.equal(invocations, 1);
+    } finally {
+        unpatch();
     }
 });

@@ -23,6 +23,8 @@ if (version !== CORE_VERSION || !/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error("package.json and the runtime must declare the same release version.");
 }
 const builtAt = new Date().toISOString();
+const pluginCount = BUILTIN_PLUGINS.filter(({ start, flux, onBeforeMessageSend, onBeforeMessageEdit }) =>
+    start || flux || onBeforeMessageSend || onBeforeMessageEdit).length;
 
 const moduleOrder = [
     "src/core/Version.js",
@@ -54,7 +56,7 @@ for (const relPath of moduleOrder) {
 const banner = `/**
  * VencordForAndroid v${version} (React Native / Hermes Bundle for com.discord)
  * Repository: https://github.com/juli22292/vencordforandroid
- * Includes ${BUILTIN_PLUGINS.length} plugin definitions
+ * Includes ${pluginCount} Android plugins
  * Built: ${builtAt}
  */
 (function (global) {
@@ -97,10 +99,10 @@ const manifest = {
     bundleUrl: `https://github.com/juli22292/vencordforandroid/releases/download/${version}/vencordforandroid.js`,
     rawBundleUrl: "https://raw.githubusercontent.com/juli22292/vencordforandroid/main/dist/vencordforandroid.js",
     sha256,
-    pluginCount: BUILTIN_PLUGINS.length,
+    pluginCount,
     builtAt,
-    changelog: `v${version}: Native Symbole, fünf offizielle Plugin-Portierungen und Wiederherstellung aus der Zwischenablage.`
+    changelog: `v${version}: Aktualisierte Discord-Einstellungen, robustere Core-Initialisierung und gezielte Android-Plugin-Hooks.`
 };
 
 fs.writeFileSync(path.join(distDir, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
-console.log(`[Build] Built dist/vencordforandroid.js v${version} (${bundleContent.length} bytes, ${BUILTIN_PLUGINS.length} plugins, sha256=${sha256.slice(0, 12)})`);
+console.log(`[Build] Built dist/vencordforandroid.js v${version} (${bundleContent.length} bytes, ${pluginCount} Android plugins, sha256=${sha256.slice(0, 12)})`);

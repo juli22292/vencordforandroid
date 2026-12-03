@@ -18,7 +18,13 @@ let clearUrlsRules = clearUrlsFallback;
 let clearUrlsRequest;
 
 function compileClearUrlsRules(providers) {
-    const compile = (patterns) => patterns?.map((pattern) => new RegExp(pattern, "i"));
+    const compile = (patterns) => patterns?.flatMap((pattern) => {
+        try {
+            return [new RegExp(pattern, "i")];
+        } catch {
+            return [];
+        }
+    });
     return Object.values(providers).flatMap((provider) => {
         try {
             return [{
@@ -73,7 +79,8 @@ export const ClearURLs = definePlugin({
     enabledByDefault: true,
     start() {
         if (clearUrlsRequest || typeof fetch !== "function") return;
-        clearUrlsRequest = fetch(clearUrlsRulesUrl)
+        clearUrlsRequest = Promise.resolve()
+            .then(() => fetch(clearUrlsRulesUrl))
             .then((response) => {
                 if (!response.ok) throw new Error("ClearURLs rule download failed");
                 return response.json();
@@ -192,7 +199,7 @@ export const SilentTyping = definePlugin({
     tags: ["Chat", "Privacy"],
     settings: silentTypingSettings,
     start({ patcher }) {
-        return patcher.waitFor(["startTyping", "stopTyping"], (actions) => {
+        return patcher.waitForPatchable("startTyping", ["stopTyping"], (actions) => {
             patcher.instead("SilentTyping", actions, "startTyping", (args, startTyping) => {
                 const { isEnabled, showTypingIn } = silentTypingSettings.store;
                 if (isEnabled && !listIncludesId(showTypingIn, args[0])) return;
@@ -216,7 +223,7 @@ export const NoReplyMention = definePlugin({
     enabledByDefault: true,
     settings: noReplyMentionSettings,
     start({ patcher }) {
-        return patcher.waitFor(["createPendingReply", "deletePendingReply", "setPendingReplyShouldMention"], (actions) => {
+        return patcher.waitForPatchable("createPendingReply", ["deletePendingReply", "setPendingReplyShouldMention"], (actions) => {
             patcher.before("NoReplyMention", actions, "createPendingReply", (args) => {
                 const reply = args[0];
                 if (!reply?.shouldMention) return;
@@ -224,11 +231,13 @@ export const NoReplyMention = definePlugin({
                 const userId = reply.message?.author?.id;
                 const guildId = reply.channel?.guild_id;
                 const roles = guildId && userId && roleList
-                    ? patcher.findByStoreName("GuildMemberStore")?.getMember(guildId, userId)?.roles
+                    ? patcher.findByStoreName("GuildMemberStore")?.getMember?.(guildId, userId)?.roles
                     : null;
                 const isListed = listIncludesId(userList, userId)
-                    || Boolean(roles?.some((roleId) => listIncludesId(roleList, roleId)));
-                return [{ ...reply, shouldMention: Boolean(shouldPingListed) === isListed }, ...args.slice(1)];
+                    || Boolean(Array.isArray(roles) && roles.some((roleId) => listIncludesId(roleList, roleId)));
+                if (Boolean(shouldPingListed) !== isListed) {
+                    return [{ ...reply, shouldMention: false }, ...args.slice(1)];
+                }
             });
         });
     }

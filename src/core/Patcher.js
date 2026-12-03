@@ -28,9 +28,10 @@ class PatcherAndModuleEngine {
         const wrapped = function (...args) {
             if (!entry.active) return original.apply(this, args);
             if (type === "before") {
+                const draftArgs = args.slice();
                 try {
-                    const newArgs = callback(args, this);
-                    if (Array.isArray(newArgs)) args = newArgs;
+                    const newArgs = callback(draftArgs, this);
+                    args = Array.isArray(newArgs) ? newArgs : draftArgs;
                 } catch (err) {
                     console.error(`[VencordForAndroid:Patcher] Error in before patch (${callerId}.${method}):`, err);
                 }
@@ -38,11 +39,25 @@ class PatcherAndModuleEngine {
             }
 
             if (type === "instead") {
+                let calledOriginal = false;
+                let originalThrew = false;
+                let originalResult;
+                const callOriginal = (...originalArgs) => {
+                    calledOriginal = true;
+                    try {
+                        originalResult = original.apply(this, originalArgs);
+                        return originalResult;
+                    } catch (error) {
+                        originalThrew = true;
+                        throw error;
+                    }
+                };
                 try {
-                    return callback(args, original.bind(this), this);
+                    return callback(args.slice(), callOriginal, this);
                 } catch (err) {
+                    if (originalThrew) throw err;
                     console.error(`[VencordForAndroid:Patcher] Error in instead patch (${callerId}.${method}):`, err);
-                    return original.apply(this, args);
+                    return calledOriginal ? originalResult : original.apply(this, args);
                 }
             }
 
@@ -178,14 +193,17 @@ class PatcherAndModuleEngine {
     _notifyWaiters(record) {
         if (this.waitSubscriptions.size === 0) return;
         for (const sub of Array.from(this.waitSubscriptions)) {
-            const exports = record.exports;
+            if (sub.matching || !this.waitSubscriptions.has(sub)) continue;
+            sub.matching = true;
             try {
-                const match = sub.filter(exports) ? exports : exports?.default && sub.filter(exports.default) ? exports.default : null;
-                if (!match) continue;
-                this.waitSubscriptions.delete(sub);
-                sub.callback(match);
+                const exports = record.exports;
+                if (sub.tryMatch(exports) || sub.tryMatch(exports?.default)) {
+                    this.waitSubscriptions.delete(sub);
+                }
             } catch (error) {
-                globalThis.console?.error?.("[VencordForAndroid] Module callback:", error);
+                globalThis.console?.error?.("[VencordForAndroid] Module exports:", error);
+            } finally {
+                sub.matching = false;
             }
         }
     }
@@ -336,15 +354,31 @@ class PatcherAndModuleEngine {
                 ? (m) => m && (typeof m === "object" || typeof m === "function") && (filterOrProps in m || m.displayName === filterOrProps || m.name === filterOrProps)
                 : filterOrProps;
 
-        const existing = this.find(filter);
-        if (existing) {
-            callback(existing);
-            return () => {};
-        }
-        const sub = { filter, callback };
+        const tryMatch = (module) => {
+            if (!module) return false;
+            try {
+                return filter(module) && callback(module) !== false;
+            } catch (error) {
+                globalThis.console?.error?.("[VencordForAndroid] Module callback:", error);
+                return false;
+            }
+        };
+        if (this.find(tryMatch)) return () => {};
+
+        const sub = { tryMatch, matching: false };
         this.waitSubscriptions.add(sub);
 
         return () => this.waitSubscriptions.delete(sub);
+    }
+
+    waitForPatchable(method, relatedMethods, callback) {
+        return this.waitFor((module) => typeof module?.[method] === "function"
+            && relatedMethods.every((related) => typeof module[related] === "function"), (module) => {
+            const target = this.patchableMetroExport(module, method);
+            const descriptor = Object.getOwnPropertyDescriptor(target, method);
+            if (!descriptor?.writable && !descriptor?.configurable) return false;
+            return callback(target);
+        });
     }
 
     get Common() {

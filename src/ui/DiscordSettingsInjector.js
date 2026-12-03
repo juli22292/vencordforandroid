@@ -13,7 +13,8 @@ const VENCORD_MAIN_ROWS = [VENCORD_SETTINGS, VENCORD_PLUGINS, VENCORD_UPDATER, V
 function settingsIcon(name, fallback) {
     return function NativeSettingsIcon(props) {
         const React = Patcher.Common.React;
-        const RowIcon = Patcher.findByProps("TableRowIcon", "TableRowGroup")?.TableRowIcon;
+        const RowIcon = Patcher.findByProps("TableRow", "TableRowGroup")?.TableRow?.Icon
+            ?? Patcher.findByProps("TableRowIcon")?.TableRowIcon;
         if (!React || !RowIcon) return null;
         const source = Patcher.findAssetId(name);
         if (source != null) return React.createElement(RowIcon, { ...props, source });
@@ -96,11 +97,15 @@ function renderTextReplaceEditor(React, { TextInput, Button }, View) {
 function NativePluginFields({ textOptions, ruleEditor }) {
     const React = Patcher.Common.React;
     const View = Patcher.Common.ReactNative?.View;
-    const design = Patcher.findByProps("TableRowIcon", "TextInput", "Button");
+    const design = Patcher.findByProps("TableRow", "TextInput", "Button");
     const fields = useSettingsValue(() => textOptions.map(({ pluginName, name, option }) => ({
         pluginName, name, option, value: Settings.getPluginConfig(pluginName).options[name] ?? option.default
     })));
-    if (!View || !design) return null;
+    if (!View || !design) {
+        return unavailableSettings(
+            React, "Die Eingabefelder für dieses Plugin sind in dieser Discord-Version nicht verfügbar."
+        );
+    }
     return React.createElement(View, { style: { padding: 16, gap: 16 } },
         ...fields.map(({ pluginName, name, option, value }) => React.createElement(design.TextInput, {
             key: name,
@@ -114,10 +119,17 @@ function NativePluginFields({ textOptions, ruleEditor }) {
         ...(ruleEditor ? renderTextReplaceEditor(React, design, View) : []));
 }
 
-function injectVencordSection(sections) {
+function unavailableSettings(React, message) {
+    const native = Patcher.Common.ReactNative;
+    const Text = Patcher.findByProps("TableRow", "Text")?.Text ?? native?.Text;
+    return React && Text ? React.createElement(Text, { style: { padding: 16 } }, message) : null;
+}
+
+function injectVencordSection(sections, isOverview) {
     if (!Array.isArray(sections)) return sections;
-    const accountIndex = sections.findIndex((section) => section?.settings?.includes?.("ACCOUNT"));
-    if (accountIndex < 0 || sections.some((section) => section?.settings?.includes?.(VENCORD_SETTINGS))) {
+    const contains = (section, id) => Array.isArray(section?.settings) && section.settings.includes(id);
+    const accountIndex = sections.findIndex((section) => contains(section, "ACCOUNT"));
+    if ((!isOverview && accountIndex < 0) || sections.some((section) => contains(section, VENCORD_SETTINGS))) {
         return sections;
     }
     return [
@@ -127,18 +139,22 @@ function injectVencordSection(sections) {
     ];
 }
 
-function withVencordSections(props) {
+function withVencordSections(props, isOverview) {
     if (!props || typeof props !== "object") return props;
     if (Array.isArray(props.node?.sections)) {
-        const sections = injectVencordSection(props.node.sections);
+        const sections = injectVencordSection(props.node.sections, isOverview);
         return sections === props.node.sections ? props : { ...props, node: { ...props.node, sections } };
     }
-    const sections = injectVencordSection(props.sections);
+    const sections = injectVencordSection(props.sections, isOverview);
     return sections === props.sections ? props : { ...props, sections };
 }
 
 function isMemoizedRenderer(renderer) {
     return renderer?.$$typeof === Symbol.for("react.memo") && typeof renderer.type === "function";
+}
+
+function isSettingsRenderer(renderer) {
+    return typeof renderer === "function" || isMemoizedRenderer(renderer);
 }
 
 export class DiscordSettingsInjector {
@@ -148,6 +164,7 @@ export class DiscordSettingsInjector {
         this.configRegistered = false;
         this.sectionRendered = false;
         this.checkedUpdate = null;
+        this.settingsList = null;
     }
 
     init() {
@@ -158,16 +175,20 @@ export class DiscordSettingsInjector {
             (module) => this.registerConfig(module)
         ));
         this.unpatches.push(Patcher.waitFor(
-            (module) => isMemoizedRenderer(module?.SearchableSettingsList) && isMemoizedRenderer(module?.SettingsList),
-            (module) => this.patchSections(module, "SearchableSettingsList")
+            (module) => isSettingsRenderer(module?.SearchableSettingsList) && isSettingsRenderer(module?.SettingsList),
+            (module) => {
+                if (!this.patchSections(module, "SearchableSettingsList")) return false;
+                this.settingsList = module.SettingsList;
+                return true;
+            }
         ));
         this.unpatches.push(Patcher.waitFor(
-            (module) => typeof module?.SettingsList === "function",
-            (module) => this.patchSections(module, "SettingsList")
-        ));
-        this.unpatches.push(Patcher.waitFor(
-            (module) => typeof module?.createList === "function",
-            (module) => this.patchSections(module, "createList")
+            (module) => !module?.SearchableSettingsList && typeof module?.SettingsList === "function",
+            (module) => {
+                if (!this.patchSections(module, "SettingsList")) return false;
+                this.settingsList ??= module.SettingsList;
+                return true;
+            }
         ));
     }
 
@@ -177,7 +198,7 @@ export class DiscordSettingsInjector {
         const target = memoized ? renderer : Patcher.patchableMetroExport(module, key);
         const property = memoized ? "type" : key;
         const descriptor = Object.getOwnPropertyDescriptor(target, property);
-        if (!descriptor?.configurable && !descriptor?.writable) return;
+        if (!descriptor?.configurable && !descriptor?.writable) return false;
         const original = target[property];
         const injector = this;
         Object.defineProperty(target, property, {
@@ -185,7 +206,14 @@ export class DiscordSettingsInjector {
             enumerable: descriptor.enumerable,
             writable: true,
             value: function (props, ...rest) {
-                const nextProps = injector.configRegistered ? withVencordSections(props) : props;
+                let nextProps = props;
+                if (injector.active && injector.configRegistered) {
+                    try {
+                        nextProps = withVencordSections(props, key === "SearchableSettingsList");
+                    } catch (error) {
+                        globalThis.console?.warn?.("[VencordForAndroid] Could not extend Discord settings.", error);
+                    }
+                }
                 if (nextProps !== props && !injector.sectionRendered) {
                     injector.sectionRendered = true;
                     globalThis.console?.log?.("[VencordForAndroid] Vencord section added to Discord settings.");
@@ -193,7 +221,11 @@ export class DiscordSettingsInjector {
                 return original.call(this, nextProps, ...rest);
             }
         });
-        this.unpatches.push(() => Object.defineProperty(target, property, descriptor));
+        const patched = target[property];
+        this.unpatches.push(() => {
+            if (target[property] === patched) Object.defineProperty(target, property, descriptor);
+        });
+        return true;
     }
 
     registerConfig(module) {
@@ -209,17 +241,21 @@ export class DiscordSettingsInjector {
         } else {
             const target = Patcher.patchableMetroExport(module, key);
             const original = Object.getOwnPropertyDescriptor(target, key);
-            if (!original?.configurable && !original?.writable) return;
+            if (!original?.configurable && !original?.writable) return false;
+            const augmentedConfig = { ...items, ...config };
             Object.defineProperty(target, key, {
                 configurable: original.configurable,
                 enumerable: original.enumerable,
                 writable: true,
-                value: { ...config, ...items }
+                value: augmentedConfig
             });
-            this.unpatches.push(() => Object.defineProperty(target, key, original));
+            this.unpatches.push(() => {
+                if (target[key] === augmentedConfig) Object.defineProperty(target, key, original);
+            });
         }
         this.configRegistered = true;
         globalThis.console?.log?.("[VencordForAndroid] Native Vencord settings registered.");
+        return true;
     }
 
     createItems() {
@@ -240,18 +276,18 @@ export class DiscordSettingsInjector {
         const screen = (id, title, rows, { parent = null, icon, textOptions, ruleEditor } = {}) => {
             const NativeSettingsPage = () => {
                 const React = Patcher.Common.React;
-                const { ScrollView, View } = Patcher.Common.ReactNative ?? {};
-                const renderer = Patcher.findByProps("SettingsList", "SearchableSettingsList") ?? Patcher.findByProps("SettingsList");
-                const list = renderer?.SettingsList;
-                if (!React || !ScrollView || !View || !list) return null;
-                const sections = [{ settings: rows }];
-                let fields = null;
-                if (textOptions?.length || ruleEditor) {
-                    fields = React.createElement(NativePluginFields, { textOptions, ruleEditor });
+                const ScrollView = Patcher.Common.ReactNative?.ScrollView;
+                if (!React || !ScrollView) return null;
+                const list = this.settingsList ?? Patcher.findByProps("SettingsList", "SearchableSettingsList")?.SettingsList;
+                const fields = textOptions?.length || ruleEditor
+                    ? React.createElement(NativePluginFields, { textOptions, ruleEditor })
+                    : null;
+                if (!rows.length) {
+                    return React.createElement(ScrollView, { style: { flex: 1 }, keyboardShouldPersistTaps: "handled" }, fields);
                 }
+                if (!list) return unavailableSettings(React, "Die Einstellungen konnten nicht geladen werden.");
                 return React.createElement(ScrollView, { style: { flex: 1 }, keyboardShouldPersistTaps: "handled" },
-                    rows.length ? React.createElement(list, { node: { type: "list", sections }, sections }) : null,
-                    fields);
+                    React.createElement(list, { node: { type: "list", sections: [{ settings: rows }] } }), fields);
             };
             add(id, title, {
                 parent,
@@ -261,12 +297,21 @@ export class DiscordSettingsInjector {
             });
         };
 
-        screen(VENCORD_SETTINGS, "Vencord", ["VENCORD_ANDROID_VERSION", "VENCORD_ANDROID_AUTO_UPDATE", "VENCORD_ANDROID_SAFE_MODE"],
+        screen(VENCORD_SETTINGS, "Vencord", ["VENCORD_ANDROID_VERSION", "VENCORD_ANDROID_RUNTIME", "VENCORD_ANDROID_AUTO_UPDATE", "VENCORD_ANDROID_SAFE_MODE"],
             { icon: ["SettingsIcon", "ic_settings_white_24px"] });
         add("VENCORD_ANDROID_VERSION", "Version", {
             parent: VENCORD_SETTINGS,
             type: "static",
             useTrailing: () => `v${CORE_VERSION}`
+        });
+        add("VENCORD_ANDROID_RUNTIME", "Plugin-Status", {
+            parent: VENCORD_SETTINGS,
+            type: "static",
+            useTrailing: () => useSettingsValue(() => {
+                const status = globalThis.VencordForAndroid?.getRuntimeStatus?.();
+                if (status?.phase === "ready") return `${status.startedPlugins} gestartet`;
+                return status?.phase === "failed" ? "Start fehlgeschlagen" : "Wird geladen";
+            })
         });
         toggle("VENCORD_ANDROID_AUTO_UPDATE", VENCORD_SETTINGS, "Automatisch nach Updates suchen",
             () => Settings.get("autoUpdate"), (value) => Settings.set("autoUpdate", value));
@@ -338,10 +383,16 @@ export class DiscordSettingsInjector {
         add("VENCORD_ANDROID_COPY_SETTINGS", "Einstellungen kopieren", {
             parent: VENCORD_BACKUP,
             type: "pressable",
-            onPress: () => {
+            onPress: async () => {
                 const clipboard = Patcher.Common.Clipboard;
-                if (typeof clipboard?.setString === "function") clipboard.setString(Settings.exportJSON());
-                else Patcher.Common.ReactNative?.Alert?.alert("Vencord", "Die Zwischenablage ist nicht verfügbar.");
+                const alert = Patcher.Common.ReactNative?.Alert?.alert;
+                try {
+                    if (typeof clipboard?.setString !== "function") throw new Error("Missing clipboard");
+                    await clipboard.setString(Settings.exportJSON());
+                    alert?.("Vencord", "Die Einstellungen wurden in die Zwischenablage kopiert.");
+                } catch {
+                    alert?.("Vencord", "Die Einstellungen konnten nicht kopiert werden.");
+                }
             }
         });
         add("VENCORD_ANDROID_RESTORE_SETTINGS", "Einstellungen aus der Zwischenablage wiederherstellen", {
@@ -350,7 +401,7 @@ export class DiscordSettingsInjector {
             onPress: () => {
                 const alert = Patcher.Common.ReactNative?.Alert?.alert;
                 const clipboard = Patcher.Common.Clipboard;
-                if (!clipboard?.getString) return alert?.("Vencord", "Die Zwischenablage ist nicht verfügbar.");
+                if (typeof clipboard?.getString !== "function") return alert?.("Vencord", "Die Zwischenablage ist nicht verfügbar.");
                 alert?.("Vencord", "Die aktuellen Vencord-Einstellungen durch die Sicherung ersetzen?", [
                     { text: "Abbrechen", style: "cancel" },
                     { text: "Wiederherstellen", onPress: async () => {
@@ -381,11 +432,18 @@ export class DiscordSettingsInjector {
     }
 
     unpatchAll() {
-        for (const unpatch of this.unpatches.reverse()) unpatch();
+        this.active = false;
+        for (const unpatch of this.unpatches.reverse()) {
+            try {
+                unpatch();
+            } catch (error) {
+                globalThis.console?.warn?.("[VencordForAndroid] Could not remove settings hook.", error);
+            }
+        }
         this.unpatches.length = 0;
         this.configRegistered = false;
         this.sectionRendered = false;
-        this.active = false;
+        this.settingsList = null;
     }
 }
 

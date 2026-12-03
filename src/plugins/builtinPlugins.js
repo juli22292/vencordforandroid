@@ -35,26 +35,7 @@ export const AlwaysAnimate = definePlugin({
     description: "Animates anything that can be animated",
     authors: [{ name: "Vendicated" }, { name: "juli22292" }],
     tags: ["Appearance", "Media"],
-    enabledByDefault: true,
-    start({ patcher }) {
-        const ImageResolver = patcher.findByProps("getUserAvatarURL", "getGuildIconURL");
-        if (ImageResolver) {
-            if (typeof ImageResolver.getUserAvatarURL === "function") {
-                patcher.before("AlwaysAnimate", ImageResolver, "getUserAvatarURL", (args) => {
-                    if (args.length >= 2) args[1] = true;
-                    return args;
-                });
-            }
-            if (typeof ImageResolver.getGuildIconURL === "function") {
-                patcher.before("AlwaysAnimate", ImageResolver, "getGuildIconURL", (args) => {
-                    if (args[0] && typeof args[0] === "object") {
-                        args[0] = { ...args[0], canAnimate: true };
-                    }
-                    return args;
-                });
-            }
-        }
-    }
+    enabledByDefault: true
 });
 
 export const AlwaysExpandRoles = definePlugin({
@@ -86,12 +67,6 @@ export const AlwaysTrust = definePlugin({
             type: "boolean",
             label: "Skip delete server confirmation prompt",
             default: false
-        }
-    },
-    start({ patcher }) {
-        const MaskedLinkStore = patcher.findByProps("isTrustedDomain");
-        if (MaskedLinkStore && typeof MaskedLinkStore.isTrustedDomain === "function") {
-            patcher.instead("AlwaysTrust", MaskedLinkStore, "isTrustedDomain", () => true);
         }
     }
 });
@@ -440,13 +415,6 @@ export const FakeNitro = definePlugin({
         stickerSize: { type: "select", label: "Sticker Size (px)", choices: ["128", "160", "200"], default: "160" },
         enableStreamQualityBypass: { type: "boolean", label: "Unlock 1080p/1440p 60fps screenshare", default: true },
         useHyperLinks: { type: "boolean", label: "Use masked hyperlinks for fake emojis", default: true }
-    },
-    start({ patcher }) {
-        const EmojiPermStore = patcher.findByProps("canUseEmojisEverywhere", "canUseAnimatedEmojis");
-        if (EmojiPermStore) {
-            patcher.instead("FakeNitro", EmojiPermStore, "canUseEmojisEverywhere", () => true);
-            patcher.instead("FakeNitro", EmojiPermStore, "canUseAnimatedEmojis", () => true);
-        }
     }
 });
 
@@ -759,19 +727,6 @@ export const MessageLogger = definePlugin({
         inlineEdits: { type: "boolean", label: "Display edited history inline", default: true },
         ignoreBots: { type: "boolean", label: "Ignore messages sent by bots", default: false },
         ignoreSelf: { type: "boolean", label: "Ignore messages sent by yourself", default: false }
-    },
-    start({ patcher }) {
-        const FluxDispatcher = patcher.findByProps("dispatch", "subscribe");
-        if (FluxDispatcher && typeof FluxDispatcher.dispatch === "function") {
-            patcher.before("MessageLogger", FluxDispatcher, "dispatch", (args) => {
-                const event = args[0];
-                if (event && event.type === "MESSAGE_DELETE") {
-                    event.__vencordLoggedDelete = true;
-                    event.type = "MESSAGE_DELETE_LOGGED_BY_VENCORD";
-                }
-                return args;
-            });
-        }
     }
 });
 
